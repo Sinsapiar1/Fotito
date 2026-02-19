@@ -44,11 +44,55 @@ app = Flask(__name__)
 # --- Configuración de la Aplicación y Base de Datos ---
 app.config['SECRET_KEY'] = os.environ.get('SECRET_KEY', 'change_this_secret_key_in_production')
 
-# Determinar si estamos en un entorno de desarrollo local (usando SQLite) o en producción
-IS_LOCAL_DEV = os.environ.get('DATABASE_URL') is None
+def resolve_database_uri():
+    """
+    Resuelve la URI de base de datos para distintos proveedores (Render/Railway/local).
+    """
+    candidate_urls = [
+        os.environ.get('DATABASE_URL'),
+        os.environ.get('DATABASE_PRIVATE_URL'),
+        os.environ.get('DATABASE_PUBLIC_URL'),
+        os.environ.get('POSTGRES_URL'),
+        os.environ.get('POSTGRESQL_URL')
+    ]
 
-app.config['SQLALCHEMY_DATABASE_URI'] = os.environ.get('DATABASE_URL', 'sqlite:///app_data.db')
+    database_url = next((url for url in candidate_urls if url), None)
+
+    # Fallback útil en Railway cuando solo existen variables PG*
+    if not database_url:
+        pg_host = os.environ.get('PGHOST')
+        pg_port = os.environ.get('PGPORT', '5432')
+        pg_database = os.environ.get('PGDATABASE')
+        pg_user = os.environ.get('PGUSER')
+        pg_password = os.environ.get('PGPASSWORD')
+
+        if all([pg_host, pg_database, pg_user, pg_password]):
+            encoded_user = quote(pg_user, safe='')
+            encoded_password = quote(pg_password, safe='')
+            database_url = (
+                f"postgresql://{encoded_user}:{encoded_password}"
+                f"@{pg_host}:{pg_port}/{pg_database}"
+            )
+
+    if not database_url:
+        return 'sqlite:///app_data.db'
+
+    # SQLAlchemy requiere el esquema "postgresql://"
+    if database_url.startswith('postgres://'):
+        database_url = database_url.replace('postgres://', 'postgresql://', 1)
+
+    return database_url
+
+
+DATABASE_URI = resolve_database_uri()
+# Determinar si estamos en un entorno local (SQLite) o en producción (PostgreSQL)
+IS_LOCAL_DEV = DATABASE_URI.startswith('sqlite:///')
+
+app.config['SQLALCHEMY_DATABASE_URI'] = DATABASE_URI
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False 
+app.config['SQLALCHEMY_ENGINE_OPTIONS'] = {
+    'pool_pre_ping': True  # Evita conexiones muertas tras periodos de inactividad
+}
 
 db = SQLAlchemy(app)
 
